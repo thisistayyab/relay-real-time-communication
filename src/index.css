@@ -69,6 +69,7 @@ a {
 
 .shell {
   min-height: 100dvh;
+  min-width: 0;
   display: grid;
   grid-template-rows: auto 1fr;
 }
@@ -92,9 +93,10 @@ a {
 
 .topbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.75rem 1rem;
   padding: 1.1rem 1.5rem;
   border-bottom: 1px solid var(--line);
   background: color-mix(in srgb, var(--ink) 86%, transparent);
@@ -278,11 +280,12 @@ a {
 
 .workspace {
   display: grid;
-  grid-template-columns: 1.3fr 0.9fr;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.9fr);
   gap: 1rem;
   padding: 1rem 1.2rem 1.4rem;
   max-width: 1400px;
   width: 100%;
+  min-width: 0;
   margin: 0 auto;
 }
 
@@ -291,14 +294,17 @@ a {
   border: 1px solid var(--line);
   border-radius: 1.2rem;
   min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
 }
 
 .pane-head {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: baseline;
+  gap: 0.2rem 0.8rem;
   padding: 1rem 1.1rem 0.4rem;
 }
 
@@ -316,6 +322,8 @@ a {
 
 .editor {
   flex: 1;
+  min-width: 0;
+  width: auto;
   margin: 0.7rem 1rem 1rem;
   min-height: 28rem;
   resize: none;
@@ -358,6 +366,7 @@ a {
 
 .files {
   overflow: auto;
+  min-width: 0;
   padding: 0 1rem 1rem;
   display: grid;
   gap: 0.55rem;
@@ -366,13 +375,18 @@ a {
 
 .file {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 0.6rem;
   align-items: center;
+  min-width: 0;
   padding: 0.75rem 0.8rem;
   border-radius: 0.85rem;
   background: var(--ink-2);
   border: 1px solid var(--line);
+}
+
+.file > div:first-child {
+  min-width: 0;
 }
 
 .file b {
@@ -452,7 +466,8 @@ a {
 
 .status {
   display: flex;
-  gap: 0.8rem;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.8rem;
   color: var(--mist);
   font-size: 0.78rem;
   margin-top: 0.55rem;
@@ -476,6 +491,10 @@ a {
   background: var(--gold);
 }
 
+.topbar > div:first-child {
+  min-width: 0;
+}
+
 .blank {
   min-height: 100dvh;
   display: grid;
@@ -495,7 +514,7 @@ a {
 @media (max-width: 900px) {
   .home,
   .workspace {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     padding-inline: 1.1rem;
   }
 
@@ -509,5 +528,64 @@ a {
 
   .facts li {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .topbar {
+    padding: 0.9rem 1rem;
+  }
+
+  .topbar > div:first-child {
+    flex: 1 1 100%;
+  }
+
+  .topbar .actions {
+    width: 100%;
+  }
+
+  .topbar .actions .btn {
+    flex: 1 1 auto;
+    width: auto;
+    text-align: center;
+  }
+
+  .room-id .tile {
+    width: 1.8rem;
+    height: 2rem;
+  }
+
+  .workspace {
+    padding: 0.8rem 0.7rem 1.1rem;
+    gap: 0.7rem;
+  }
+
+  .pane-head {
+    padding: 0.85rem 0.9rem 0.3rem;
+  }
+
+  .editor {
+    margin: 0.6rem 0.7rem 0.8rem;
+    min-height: 15rem;
+    padding: 0.35rem 0.7rem;
+  }
+
+  .drop {
+    margin: 0.7rem 0.8rem;
+    padding: 1rem 0.7rem;
+  }
+
+  .files {
+    padding: 0 0.8rem 0.8rem;
+    max-height: 18rem;
+  }
+
+  .file {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.5rem;
+  }
+
+  .file > .actions {
+    justify-content: flex-end;
   }
 }
