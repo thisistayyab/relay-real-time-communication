@@ -11,10 +11,12 @@ import {
 } from '../types.ts'
 
 type RoomSnapshot = {
-  text: string
-  files: FileMetadata[]
-  peers: string[]
+  text?: unknown
+  files?: unknown
+  peers?: unknown
 }
+
+const MAX_TOTAL_BUFFER_BYTES = 400 * 1024 * 1024
 
 function revokeUrl(url?: string): void {
   if (url) URL.revokeObjectURL(url)
@@ -39,6 +41,8 @@ export function useShareRoom(roomCode: string) {
   const buffersRef = useRef(
     new Map<string, { chunks: ArrayBuffer[]; received: number; meta: FileMetadata }>(),
   )
+  const bufferedBytesRef = useRef(0)
+  const fileOwnersRef = useRef(new Map<string, string>())
   const textTimerRef = useRef<number | null>(null)
   const copiedTimerRef = useRef<number | null>(null)
   const valid = isValidRoomCode(roomCode)
@@ -62,39 +66,63 @@ export function useShareRoom(roomCode: string) {
       return url
     }
 
+    const resetBuffer = (fileId: string) => {
+      const buffer = buffersRef.current.get(fileId)
+      if (!buffer) return
+      buffersRef.current.delete(fileId)
+      bufferedBytesRef.current = Math.max(0, bufferedBytesRef.current - buffer.received)
+    }
+
     const mesh = new WebRTCMesh(socket, roomCode, {
       onPeerState: (count, label) => {
         setConnectedPeers(count)
         setPeerLabel(label)
       },
-      onFileMetadata: (metadata) => {
-        if (metadata.senderSocketId === socket.id) return
+      onFileMetadata: (metadata, peerId) => {
+        // The channel metadata must identify the peer that sent it, and files
+        // that already exist (including local uploads) are never re-opened.
+        if (metadata.senderSocketId !== peerId) return
+        if (fileOwnersRef.current.has(metadata.id) || localFilesRef.current.has(metadata.id)) {
+          return
+        }
+        fileOwnersRef.current.set(metadata.id, peerId)
+        buffersRef.current.set(metadata.id, { chunks: [], received: 0, meta: metadata })
         setFiles((current) => {
           if (current.some((file) => file.id === metadata.id)) return current
           return [...current, { ...metadata, progress: 0, status: 'downloading' }]
         })
-        if (!buffersRef.current.has(metadata.id)) {
-          buffersRef.current.set(metadata.id, { chunks: [], received: 0, meta: metadata })
-        }
       },
-      onFileChunk: (fileId, data, progress) => {
+      onFileChunk: (fileId, data, peerId) => {
+        if (fileOwnersRef.current.get(fileId) !== peerId) return
         const buffer = buffersRef.current.get(fileId)
-        if (buffer) {
-          buffer.chunks.push(data)
-          buffer.received += data.byteLength
-        }
+        if (!buffer) return
+        const nextReceived = buffer.received + data.byteLength
+        if (nextReceived > buffer.meta.size) return
+        if (bufferedBytesRef.current + data.byteLength > MAX_TOTAL_BUFFER_BYTES) return
+        buffer.chunks.push(data)
+        buffer.received = nextReceived
+        bufferedBytesRef.current += data.byteLength
+        const progress =
+          buffer.meta.size > 0
+            ? Math.min(100, Math.round((nextReceived / buffer.meta.size) * 100))
+            : 100
         setFiles((current) =>
           current.map((file) =>
             file.id === fileId ? { ...file, progress, status: 'downloading' as const } : file,
           ),
         )
       },
-      onFileComplete: (fileId) => {
+      onFileComplete: (fileId, peerId) => {
+        if (fileOwnersRef.current.get(fileId) !== peerId) return
         const buffer = buffersRef.current.get(fileId)
         if (!buffer) return
-        const blob = new Blob(buffer.chunks, { type: buffer.meta.type || 'application/octet-stream' })
+        if (buffer.received !== buffer.meta.size) return
+        const blob = new Blob(buffer.chunks, {
+          type: buffer.meta.type || 'application/octet-stream',
+        })
         const blobUrl = trackUrl(URL.createObjectURL(blob))
         buffersRef.current.delete(fileId)
+        bufferedBytesRef.current = Math.max(0, bufferedBytesRef.current - buffer.received)
         setFiles((current) =>
           current.map((file) => {
             if (file.id !== fileId) return file
@@ -112,9 +140,11 @@ export function useShareRoom(roomCode: string) {
             const delivered = deliveredRef.current.get(fileId) ?? new Set<string>()
             if (delivered.has(peerId)) continue
             try {
-              await mesh.sendFile(file, fileId, { peerId, announce: false })
-              delivered.add(peerId)
-              deliveredRef.current.set(fileId, delivered)
+              const sent = await mesh.sendFile(file, fileId, { peerId, announce: false })
+              if (sent.includes(peerId)) {
+                delivered.add(peerId)
+                deliveredRef.current.set(fileId, delivered)
+              }
             } catch (sendError) {
               console.error('Failed to send file to new peer', sendError)
             }
@@ -140,59 +170,106 @@ export function useShareRoom(roomCode: string) {
 
     socket.on('connect_error', () => {
       setConnectionStatus('Reconnecting…')
-      setError('Lost contact with the relay server — retrying. If it just went to sleep, this can take up to a minute.')
+      setError('Lost contact with the relay server. Retrying. If it just went to sleep, this can take up to a minute.')
     })
 
-    socket.on('error-message', ({ message }: { message: string }) => {
-      setError(message)
+    socket.on('error-message', (raw: unknown) => {
+      if (!raw || typeof raw !== 'object') return
+      const message = (raw as { message?: unknown }).message
+      if (typeof message === 'string' && message) setError(message)
     })
 
-    socket.on('room-state', async (state: RoomSnapshot) => {
-      setText(state.text || '')
-      setFiles((current) => {
-        const local = current.filter((file) => file.local)
-        const remote = (state.files || [])
-          .filter((meta) => !local.some((file) => file.id === meta.id))
-          .map((meta) => ({
-            ...meta,
-            progress: 0,
-            status: 'downloading' as const,
-          }))
-        return [...local, ...remote]
-      })
-      await mesh.connectToKnownPeers(state.peers || [])
-    })
+    socket.on('room-state', (state: unknown) => {
+      if (!state || typeof state !== 'object') return
+      const snapshot = state as RoomSnapshot
+      setText(typeof snapshot.text === 'string' ? snapshot.text : '')
+      const serverFiles = Array.isArray(snapshot.files)
+        ? (snapshot.files as FileMetadata[])
+        : []
+      const serverIds = new Set(serverFiles.map((file) => file.id))
 
-    socket.on('text-update', (next: string) => {
-      setText(next)
-    })
-
-    socket.on('user-joined', (socketId: string) => {
-      void mesh.handleUserJoined(socketId)
-    })
-
-    socket.on('user-left', (socketId: string) => {
-      mesh.handleUserLeft(socketId)
-    })
-
-    socket.on(
-      'file-metadata',
-      ({ fileMetadata, senderSocketId }: { fileMetadata: FileMetadata; senderSocketId: string }) => {
-        if (senderSocketId === socket.id) return
-        setFiles((current) => {
-          if (current.some((file) => file.id === fileMetadata.id)) return current
-          return [...current, { ...fileMetadata, progress: 0, status: 'downloading' }]
-        })
-        if (!buffersRef.current.has(fileMetadata.id)) {
-          buffersRef.current.set(fileMetadata.id, { chunks: [], received: 0, meta: fileMetadata })
+      for (const meta of serverFiles) {
+        if (localFilesRef.current.has(meta.id)) continue
+        if (!fileOwnersRef.current.has(meta.id)) {
+          fileOwnersRef.current.set(meta.id, meta.senderSocketId)
+          if (!buffersRef.current.has(meta.id)) {
+            buffersRef.current.set(meta.id, { chunks: [], received: 0, meta })
+          }
         }
-      },
-    )
+      }
 
-    socket.on('file-delete', (fileId: string) => {
+      setFiles((current) => {
+        const next: SharedFile[] = []
+        for (const meta of serverFiles) {
+          const existing = current.find((file) => file.id === meta.id)
+          // Keep completed files (and their blob URLs) intact on reconnect.
+          if (existing) next.push(existing)
+          else next.push({ ...meta, progress: 0, status: 'downloading' })
+        }
+        const seen = new Set(next.map((file) => file.id))
+        for (const file of current) {
+          if (file.local && !seen.has(file.id)) next.unshift(file)
+          if (!file.local && !serverIds.has(file.id)) {
+            if (file.blobUrl) {
+              revokeUrl(file.blobUrl)
+              objectUrlsRef.current.delete(file.blobUrl)
+            }
+            resetBuffer(file.id)
+            fileOwnersRef.current.delete(file.id)
+            deliveredRef.current.delete(file.id)
+          }
+        }
+        return next
+      })
+
+      const peers = Array.isArray(snapshot.peers)
+        ? snapshot.peers.filter((id): id is string => typeof id === 'string')
+        : []
+      void mesh.connectToKnownPeers(peers).catch((connectError) => {
+        console.error('Failed to connect to peers', connectError)
+      })
+    })
+
+    socket.on('text-update', (next: unknown) => {
+      if (typeof next === 'string') setText(next)
+    })
+
+    socket.on('user-joined', (socketId: unknown) => {
+      if (typeof socketId !== 'string') return
+      void mesh.handleUserJoined(socketId).catch((joinError) => {
+        console.error('Failed to add peer', joinError)
+      })
+    })
+
+    socket.on('user-left', (socketId: unknown) => {
+      if (typeof socketId === 'string') mesh.handleUserLeft(socketId)
+    })
+
+    socket.on('file-metadata', (raw: unknown) => {
+      if (!raw || typeof raw !== 'object') return
+      const fileMetadata = (raw as { fileMetadata?: unknown }).fileMetadata
+      if (!fileMetadata || typeof fileMetadata !== 'object') return
+      const metadata = fileMetadata as FileMetadata
+      if (metadata.senderSocketId === socket.id) return
+      if (fileOwnersRef.current.has(metadata.id) || localFilesRef.current.has(metadata.id)) {
+        return
+      }
+      fileOwnersRef.current.set(metadata.id, metadata.senderSocketId)
+      if (!buffersRef.current.has(metadata.id)) {
+        buffersRef.current.set(metadata.id, { chunks: [], received: 0, meta: metadata })
+      }
+      setFiles((current) => {
+        if (current.some((file) => file.id === metadata.id)) return current
+        return [...current, { ...metadata, progress: 0, status: 'downloading' }]
+      })
+    })
+
+    socket.on('file-delete', (fileId: unknown) => {
+      if (typeof fileId !== 'string') return
+      resetBuffer(fileId)
       localFilesRef.current.delete(fileId)
       deliveredRef.current.delete(fileId)
-      buffersRef.current.delete(fileId)
+      fileOwnersRef.current.delete(fileId)
       setFiles((current) => {
         const target = current.find((file) => file.id === fileId)
         if (target?.blobUrl) {
@@ -207,9 +284,11 @@ export function useShareRoom(roomCode: string) {
     const localFiles = localFilesRef.current
     const delivered = deliveredRef.current
     const buffers = buffersRef.current
+    const fileOwners = fileOwnersRef.current
 
     return () => {
       if (textTimerRef.current) window.clearTimeout(textTimerRef.current)
+      if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current)
       mesh.cleanup()
       meshRef.current = null
       socket.removeAllListeners()
@@ -220,6 +299,8 @@ export function useShareRoom(roomCode: string) {
       localFiles.clear()
       delivered.clear()
       buffers.clear()
+      fileOwners.clear()
+      bufferedBytesRef.current = 0
     }
   }, [roomCode, valid])
 
@@ -267,21 +348,6 @@ export function useShareRoom(roomCode: string) {
         localFilesRef.current.set(fileId, file)
         filesCountRef.current += 1
         const hasPeers = mesh.openChannels().length > 0
-        setFiles((current) => [
-          ...current,
-          {
-            id: fileId,
-            name: file.name,
-            size: file.size,
-            type: file.type || 'application/octet-stream',
-            senderSocketId: socket.id ?? '',
-            progress: hasPeers ? 0 : 100,
-            status: hasPeers ? 'uploading' : 'completed',
-            blobUrl,
-            local: true,
-          },
-        ])
-
         const metadata: FileMetadata = {
           id: fileId,
           name: file.name,
@@ -289,17 +355,31 @@ export function useShareRoom(roomCode: string) {
           type: file.type || 'application/octet-stream',
           senderSocketId: socket.id ?? '',
         }
+        setFiles((current) => [
+          ...current,
+          {
+            ...metadata,
+            progress: hasPeers ? 0 : 100,
+            status: hasPeers ? 'uploading' : 'completed',
+            blobUrl,
+            local: true,
+          },
+        ])
+
         socket.emit('file-metadata', { roomId: roomCode, fileMetadata: metadata })
 
         if (!hasPeers) continue
 
         try {
-          const peerIds = mesh.openPeerIds()
-          await mesh.sendFile(file, fileId, { announce: false })
-          deliveredRef.current.set(fileId, new Set(peerIds))
+          const deliveredPeers = await mesh.sendFile(file, fileId, { announce: false })
+          deliveredRef.current.set(fileId, new Set(deliveredPeers))
           setFiles((current) =>
             current.map((item) =>
-              item.id === fileId ? { ...item, progress: 100, status: 'completed' as const } : item,
+              item.id === fileId
+                ? deliveredPeers.length > 0
+                  ? { ...item, progress: 100, status: 'completed' as const, error: undefined }
+                  : { ...item, status: 'error' as const, error: 'Transfer failed' }
+                : item,
             ),
           )
         } catch (sendError) {

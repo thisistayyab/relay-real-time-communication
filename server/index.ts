@@ -3,7 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import express from 'express'
 import { Server } from 'socket.io'
-import { getCorsOrigin, getHostname, getPort, isDev } from './config.ts'
+import { getCorsOrigin, getHostname, getPort, isDev, isOriginAllowed } from './config.ts'
 import { RoomStore } from './rooms.ts'
 import { attachSockets } from './sockets.ts'
 
@@ -18,7 +18,7 @@ function applySecurityHeaders(req: express.Request, res: express.Response, next:
   if (!isDev()) {
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src blob:; connect-src 'self' ws: wss:; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+      "default-src 'self'; script-src 'self' 'sha256-CrEL9szazgb85r5rDhPnFBTtM4evXGp/JpN9c6uUiC8='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
     )
   }
   const forwarded = req.header('x-forwarded-proto')
@@ -47,8 +47,29 @@ async function main(): Promise<void> {
       methods: ['GET', 'POST'],
     },
     transports: ['websocket', 'polling'],
+    maxHttpBufferSize: 512 * 1024,
     pingInterval: 25_000,
     pingTimeout: 20_000,
+  })
+
+  // Socket.IO's CORS option does not stop cross-site WebSocket connections,
+  // so check the Origin header during the handshake as well.
+  io.use((socket, next) => {
+    const originHeader = socket.handshake.headers.origin
+    const origin = typeof originHeader === 'string' ? originHeader : undefined
+    const hosts: string[] = []
+    for (const value of [
+      socket.handshake.headers.host,
+      socket.handshake.headers['x-forwarded-host'],
+    ]) {
+      if (typeof value !== 'string') continue
+      for (const host of value.split(',')) {
+        const trimmed = host.trim()
+        if (trimmed) hosts.push(trimmed)
+      }
+    }
+    if (isOriginAllowed(origin, hosts)) next()
+    else next(new Error('Origin not allowed'))
   })
 
   const rooms = new RoomStore()

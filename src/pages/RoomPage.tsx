@@ -14,7 +14,7 @@ export function RoomPage() {
   const room = useShareRoom(roomCode)
 
   useEffect(() => {
-    document.title = isValidRoomCode(roomCode) ? `Room ${roomCode} — Relay` : 'Invalid Room — Relay'
+    document.title = isValidRoomCode(roomCode) ? `Room ${roomCode} - Relay` : 'Invalid Room - Relay'
     let metaRobots = document.querySelector<HTMLMetaElement>('meta[name="robots"]')
     const created = !metaRobots
     if (!metaRobots) {
@@ -26,7 +26,7 @@ export function RoomPage() {
     metaRobots.content = 'noindex, nofollow'
 
     return () => {
-      document.title = 'Relay — Real-Time Text & Peer-to-Peer File Transfer'
+      document.title = 'Relay - Real-Time Text & Peer-to-Peer File Transfer'
       if (metaRobots) {
         if (created) {
           metaRobots.remove()
@@ -53,7 +53,7 @@ export function RoomPage() {
   }
 
   const takeFiles = (list: FileList | File[] | null) => {
-    if (!list || (Array.isArray(list) ? list.length === 0 : list.length === 0)) return
+    if (!list || list.length === 0) return
     void room.uploadFiles(list)
   }
 

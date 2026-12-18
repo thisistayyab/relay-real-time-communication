@@ -28,7 +28,7 @@ function envTurnServer(): TurnEnv | null {
 
 /**
  * Free public TURN (Metered "Open Relay"). Best effort with no account
- * required — used only when no VITE_TURN_URL is configured. If it is ever
+ * required. It is used only when no VITE_TURN_URL is configured. If it is ever
  * unreachable, ICE simply falls back to the other candidates.
  */
 const PUBLIC_TURN: RTCIceServer = {

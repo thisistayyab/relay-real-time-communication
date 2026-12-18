@@ -13,7 +13,7 @@ services:
       - key: PORT
         value: 10000
       # Optional dedicated TURN (overrides the built-in free fallback).
-      # Vite inlines VITE_* at BUILD time — set these, then trigger a rebuild.
+      # Vite inlines VITE_* at BUILD time. Set these, then trigger a rebuild.
       - key: VITE_TURN_URL
         sync: false
       - key: VITE_TURN_USERNAME

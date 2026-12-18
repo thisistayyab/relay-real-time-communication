@@ -3,19 +3,26 @@ export const ROOM_CODE_PATTERN = /^[A-Z0-9]{6}$/
 export const LIMITS = {
   maxTextLength: 100_000,
   maxFilesPerRoom: 40,
+  maxFilesPerSender: 20,
   maxFileSizeBytes: 100 * 1024 * 1024,
   maxFileNameLength: 255,
   maxRooms: 5_000,
+  maxSocketsPerRoom: 50,
+  maxConnectionsPerIp: 30,
   emptyRoomTtlMs: 10 * 60 * 1000,
-  idleRoomTtlMs: 60 * 60 * 1000,
 } as const
 
+/**
+ * Limits are applied per client IP (not per socket id) so that reconnecting
+ * cannot bypass them. Values are kept generous because several users on the
+ * same network can share one public IP.
+ */
 export const RATE_LIMITS = {
   windowMs: 60_000,
-  joinPerWindow: 20,
-  textPerWindow: 400,
-  filePerWindow: 60,
-  signalPerWindow: 400,
+  joinPerWindow: 120,
+  textPerWindow: 1_500,
+  filePerWindow: 240,
+  signalPerWindow: 1_500,
 } as const
 
 /** Vite's default port. The Node server hosts Vite in middleware mode, so this is the only listener. */
@@ -36,10 +43,41 @@ export function getHostname(): string {
   return isDev() ? '127.0.0.1' : '0.0.0.0'
 }
 
-export function getCorsOrigin(): string | string[] | boolean {
+export type ConfiguredOrigins = '*' | string[] | null
+
+export function getConfiguredOrigins(): ConfiguredOrigins {
   const raw = process.env.CORS_ORIGIN?.trim()
+  if (!raw) return null
   if (raw === '*') return '*'
-  if (raw) return raw.split(',').map((origin) => origin.trim()).filter(Boolean)
-  // Default to true (echo origin) so custom domains (relay.thisistayyab.dev) and mobile browsers connect reliably
-  return true
+  return raw
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean)
+}
+
+export function getCorsOrigin(): string | string[] | boolean {
+  const origins = getConfiguredOrigins()
+  if (origins === '*') return '*'
+  if (origins) return origins
+  // Dev echoes the request origin. Production allows same-origin only, and the
+  // Socket.IO handshake middleware blocks cross-site WebSocket connections.
+  return isDev()
+}
+
+/**
+ * Browser origins must match the configured list, or in the default case the
+ * request host. Requests without an Origin header are non-browser clients and
+ * are allowed to pass this check.
+ */
+export function isOriginAllowed(origin: string | undefined, hosts: string[]): boolean {
+  const origins = getConfiguredOrigins()
+  if (origins === '*') return true
+  if (!origin) return true
+  if (origins) return origins.includes(origin)
+  try {
+    const parsed = new URL(origin)
+    return hosts.some((host) => host.toLowerCase() === parsed.host.toLowerCase())
+  } catch {
+    return false
+  }
 }

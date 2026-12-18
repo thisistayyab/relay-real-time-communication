@@ -9,7 +9,7 @@ export function HomePage() {
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    document.title = 'Relay — Real-Time Text & Peer-to-Peer File Transfer'
+    document.title = 'Relay - Real-Time Text & Peer-to-Peer File Transfer'
   }, [])
 
   const joinRoom = (event: FormEvent) => {

@@ -1,13 +1,17 @@
 import { ROOM_CODE_PATTERN } from '../types.ts'
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+const UNBIASED_LIMIT = 256 - (256 % ALPHABET.length)
 
 export function generateRoomCode(): string {
-  const bytes = new Uint8Array(6)
-  crypto.getRandomValues(bytes)
   let code = ''
-  for (const byte of bytes) {
-    code += ALPHABET[byte % ALPHABET.length]
+  while (code.length < 6) {
+    const bytes = new Uint8Array(1)
+    crypto.getRandomValues(bytes)
+    const value = bytes[0]
+    if (value < UNBIASED_LIMIT) {
+      code += ALPHABET[value % ALPHABET.length]
+    }
   }
   return code
 }
